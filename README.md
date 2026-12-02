@@ -1,6 +1,6 @@
 # WeChatIntercept
 
-macOS 微信防撤回工具，支持微信 4.1.x 系列，欢迎共建和 star。
+macOS 微信防撤回工具，支持微信 4.1.x / 4.2.x 系列，欢迎共建和 star。
 
 ---
 
@@ -51,7 +51,7 @@ chmod +x patch.sh
 
 ## 适用范围
 
-- macOS 微信 4.1.x（4.1.9 / 4.1.10 已验证）
+- macOS 微信 4.1.x / 4.2.x（4.1.9 / 4.1.10 / 4.2.1 已验证）
 - Apple Silicon（arm64）+ Intel（x86_64）
 - macOS Sequoia / Sonoma / Ventura / Tahoe
 
@@ -117,7 +117,7 @@ cat /tmp/wechat_monitor_daemon.log    # 查看消息监听日志
 ## 风险说明
 
 1. 微信升级后补丁可能失效，脚本内置自动寻址尽力兼容，但无法应对函数实现的根本变化
-2. 仅承诺已验证版本（4.1.9 / 4.1.10），其他 build 号尽力支持
+2. 仅承诺已验证版本（4.1.9 / 4.1.10 / 4.2.1），其他 build 号尽力支持
 3. 仅用于技术研究，请自行承担使用风险
 
 ---
