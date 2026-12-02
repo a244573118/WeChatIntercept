@@ -1,6 +1,6 @@
 #!/bin/bash
 # 微信防撤回一键安装脚本
-# 适用：微信 4.1.x (Apple Silicon + Intel)
+# 适用：微信 4.1.x / 4.2.x (Apple Silicon + Intel)
 # 依赖：clang / codesign / python3 (macOS 自带)
 # 用法：./patch.sh [--monitor-install|--uninstall|--debug|--help]
 # 详细原理 / 版本适配指南见 doc/reverse-engineering-guide.md
@@ -16,7 +16,7 @@ print_banner() {
     echo ""
     echo "=============================="
     echo " 微信防撤回安装工具"
-    echo " 适用: macOS / 微信 4.1.9+"
+    echo " 适用: macOS / 微信 4.1.x / 4.2.x"
     echo " 支持: Apple Silicon + Intel"
     echo "=============================="
     echo ""
@@ -36,14 +36,14 @@ check_environment() {
         exit 1
     fi
 
-    # 大版本校验：仅支持 4.1.x 系列（C++ 架构）
+    # 大版本校验：支持 4.1.x / 4.2.x 系列（C++ 架构）
     case "$SHORT_VER" in
-        4.1.*)
+        4.1.*|4.2.*)
             echo "[INFO] 微信版本: $SHORT_VER ($VERSION)"
             ;;
         *)
             echo "[ERROR] 不支持的微信大版本: $SHORT_VER"
-            echo "        本工具仅支持 4.1.x 系列"
+            echo "        本工具仅支持 4.1.x / 4.2.x 系列"
             echo "        旧版 3.x 请使用 Install.sh"
             echo "        如果你认为这是误判，请提交 issue"
             exit 1
@@ -73,9 +73,9 @@ remove_provenance() {
     mv "$TMP_DIR/WeChat.app" "$WECHAT_APP"
     rm -rf "$TMP_DIR"
 
-    # 递归清除残留 xattr（best-effort）
+    # 递归清除残留 xattr（best-effort，非交互环境 sudo -n 直接跳过）
     xattr -cr "$WECHAT_APP" 2>/dev/null || true
-    sudo xattr -cr "$WECHAT_APP" 2>/dev/null || true
+    sudo -n xattr -cr "$WECHAT_APP" 2>/dev/null || true
 
     # 检查结果（仅警告，不阻断安装）
     if xattr "$WECHAT_APP" 2>/dev/null | grep -q "com.apple.provenance"; then
@@ -126,6 +126,8 @@ static const uintptr_t k419_SlotVA_arm64   = 0x9301838;
 static const uintptr_t k4110_FuncVA_arm64  = 0x44FFE20;
 static const uintptr_t k4110_FuncVA_x86_64 = 0x4B4E9A0;
 static const uintptr_t k419_FuncVA_x86_64  = 0x4AF08D0;
+static const uintptr_t k421_FuncVA_arm64   = 0x3EC3F9C;  // 4.2.1 (270604)
+static const uintptr_t k421_FuncVA_x86_64  = 0x45C0B80;  // 4.2.1 (270604)
 
 // 当前登录用户 wxid，用于区分"自己撤回"vs"对方撤回"
 static char g_my_id[64] = {0};
@@ -491,7 +493,7 @@ static uintptr_t scan_isRevokeMessage_x86_64(uintptr_t text_start, size_t text_s
     return 0;
 }
 
-static const char *kKnownBuilds[] = { "268602", "268824", NULL };
+static const char *kKnownBuilds[] = { "268602", "268824", "270604", NULL };
 
 static _Bool is_known_build(const char *build) {
     if (!build) return 0;
@@ -643,15 +645,19 @@ static void hook_init(void) {
 #if defined(__arm64__) || defined(__aarch64__)
         // 三级查找：硬编码快速路径 → 特征码搜索 → 4.1.9 slot fallback
         uintptr_t func_addr = 0;
-        uintptr_t func_4110 = slide + k4110_FuncVA_arm64;
-        uint32_t head_insn = *(volatile uint32_t *)func_4110;
-
-        if (head_insn == 0xB9400C08u) {
-            uint32_t *p = (uint32_t *)func_4110;
-            if (p[1] == 0x5284E249u && p[2] == 0x6B09011Fu &&
-                p[3] == 0x1A9F17E0u && p[4] == 0xD65F03C0u) {
-                func_addr = func_4110;
-                ARLOG("快速路径命中: 0x%lx", (unsigned long)func_addr);
+        const uintptr_t func_candidates[] = {
+            slide + k421_FuncVA_arm64,   // 4.2.x
+            slide + k4110_FuncVA_arm64,  // 4.1.x
+        };
+        for (int ci = 0; ci < 2 && func_addr == 0; ci++) {
+            uint32_t head_insn = *(volatile uint32_t *)func_candidates[ci];
+            if (head_insn == 0xB9400C08u) {
+                uint32_t *p = (uint32_t *)func_candidates[ci];
+                if (p[1] == 0x5284E249u && p[2] == 0x6B09011Fu &&
+                    p[3] == 0x1A9F17E0u && p[4] == 0xD65F03C0u) {
+                    func_addr = func_candidates[ci];
+                    ARLOG("快速路径命中: 0x%lx", (unsigned long)func_addr);
+                }
             }
         }
 
@@ -685,14 +691,18 @@ static void hook_init(void) {
 
 #elif defined(__x86_64__)
         uintptr_t func_addr = 0;
-        uintptr_t func_4110_x86 = slide + k4110_FuncVA_x86_64;
-        uintptr_t func_419_x86  = slide + k419_FuncVA_x86_64;
+        const uintptr_t func_candidates[] = {
+            slide + k421_FuncVA_x86_64,   // 4.2.x
+            slide + k4110_FuncVA_x86_64,  // 4.1.x
+            slide + k419_FuncVA_x86_64,   // 4.1.9
+        };
         const uint32_t kFuncHead = 0xE5894855u;
 
-        if (*(volatile uint32_t *)func_4110_x86 == kFuncHead) {
-            func_addr = func_4110_x86;
-        } else if (*(volatile uint32_t *)func_419_x86 == kFuncHead) {
-            func_addr = func_419_x86;
+        for (int ci = 0; ci < 3 && func_addr == 0; ci++) {
+            if (*(volatile uint32_t *)func_candidates[ci] == kFuncHead) {
+                func_addr = func_candidates[ci];
+                ARLOG("快速路径命中: 0x%lx", (unsigned long)func_addr);
+            }
         }
 
         if (func_addr == 0 && has_text) {
@@ -936,9 +946,9 @@ verify_install() {
     local LOG_FILE="/tmp/antirevoke_debug.log"
     if [ -f "$LOG_FILE" ] && [ -s "$LOG_FILE" ]; then
         local LOG_OUTPUT=$(cat "$LOG_FILE")
-        if echo "$LOG_OUTPUT" | grep -q "trampoline 安装完成"; then
+        if echo "$LOG_OUTPUT" | grep -q "trampoline 安装成功"; then
             echo "[INFO] Hook 安装成功（trampoline 已写入）"
-        elif echo "$LOG_OUTPUT" | grep -q "slot 写入完成"; then
+        elif echo "$LOG_OUTPUT" | grep -q "slot 写入"; then
             echo "[INFO] Hook 安装成功（slot 方式）"
         elif echo "$LOG_OUTPUT" | grep -q "写入验证失败"; then
             echo "[ERROR] trampoline 写入验证失败"
@@ -949,7 +959,7 @@ verify_install() {
         elif echo "$LOG_OUTPUT" | grep -q "未找到 wechat.dylib"; then
             echo "[ERROR] 未找到 wechat.dylib"
             FAIL=1
-        elif echo "$LOG_OUTPUT" | grep -q "均未匹配\|hook 失败"; then
+        elif echo "$LOG_OUTPUT" | grep -q "hook 安装失败"; then
             echo "[ERROR] hook 安装失败"
             FAIL=1
         fi
@@ -1050,7 +1060,7 @@ ENTITLEMENTS
     echo "   lldb -p \$(pgrep -x WeChat)"
     echo "   image list wechat.dylib"
     echo "   # Resources 行地址 = slide"
-    echo "   br set -a <slide+0x4D5FD70>"
+    echo "   br set -a <slide+0x3EC3F9C>   # 4.2.1 isRevokeMessage"
     echo "   c"
     echo ""
     echo " 恢复防撤回: $0"
